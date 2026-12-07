@@ -16,6 +16,12 @@ ENCODER_UNITS_PER_MM = 200_000
 # Bit 5 (motor on), bit 8 (encoder valid), bit 10 (position reached)
 STAT_IDLE_REFERENCED = (1 << 5) | (1 << 8) | (1 << 10)
 
+# Bit 5 (motor on), bit 9 (searching index)
+STAT_SEARCHING_INDEX = (1 << 5) | (1 << 9)
+
+# Bit 5 (motor on), bit 10 (position reached): idle, encoder not valid
+STAT_IDLE_UNREFERENCED = (1 << 5) | (1 << 10)
+
 POLL_PERIOD_S = 0.01
 
 SETTINGS = """
@@ -35,16 +41,20 @@ class FakePort:
 
     ``stat=None`` reports positions but never a status word. ``replies``
     maps a tag to the value the fake answers a "TAG=?" query with. Clearing
-    ``write_gate`` holds every write until it is set again.
+    ``write_gate`` holds every write until it is set again. With
+    ``index_search=(seconds, final_stat)``, an INDX command makes the fake
+    report a running index search for that long, then ``final_stat``.
     """
 
     def __init__(self, letters, stat=STAT_IDLE_REFERENCED, epos=0, silent=False,
-                 replies=None):
+                 replies=None, index_search=None):
         self.is_open = True
         self.written = []
         self.stat = stat
         self.silent = silent
         self.replies = dict(replies or {})
+        self.index_search = index_search
+        self._search_ends = None
         self.write_gate = threading.Event()
         self.write_gate.set()
         self._letters = list(letters)
@@ -62,7 +72,11 @@ class FakePort:
         library's communication thread from spinning flat out.
         """
         with self._lock:
-            due = time.monotonic() >= self._next_round
+            now = time.monotonic()
+            if self._search_ends is not None and now >= self._search_ends:
+                self.stat = self.index_search[1]
+                self._search_ends = None
+            due = now >= self._next_round
             if not self._pending and not self.silent and due:
                 self._next_round = time.monotonic() + POLL_PERIOD_S
                 for letter in self._letters:
@@ -87,6 +101,9 @@ class FakePort:
             if tag == "DPOS" and letter in self._epos:
                 self._epos[letter] = int(value)
                 self._dpos[letter] = int(value)
+            if tag == "INDX" and self.index_search is not None:
+                self.stat = STAT_SEARCHING_INDEX
+                self._search_ends = time.monotonic() + self.index_search[0]
             if value == "?" and tag in self.replies:
                 self._pending.append(f"{letter}:{tag}={self.replies[tag]}\n")
         return len(data)
@@ -411,6 +428,25 @@ def test_blocking_home_returns_once_the_encoder_is_valid(connect):
     controller, port = connect()
     assert controller.home("A", blocking=True)
     assert "A:INDX=0" in port.written
+
+
+def test_blocking_home_waits_out_the_index_search(connect):
+    port = FakePort("AB", stat=STAT_IDLE_UNREFERENCED,
+                    index_search=(0.3, STAT_IDLE_REFERENCED))
+    controller, _ = connect(port=port)
+    assert not controller.is_homed("A")
+    started = time.monotonic()
+    assert controller.home("A", blocking=True)
+    assert time.monotonic() - started >= 0.3
+    assert controller.is_homed("A")
+
+
+def test_blocking_home_fails_when_the_search_ends_without_the_index(connect):
+    port = FakePort("AB", stat=STAT_IDLE_UNREFERENCED,
+                    index_search=(0.3, STAT_IDLE_UNREFERENCED))
+    controller, _ = connect(port=port)
+    assert not controller.home("A", blocking=True)
+    assert not controller.is_homed("A")
 
 
 def test_stop_with_a_letter_halts_only_that_axis(connect):
