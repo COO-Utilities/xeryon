@@ -131,7 +131,7 @@ class XeryonController(HardwareMotionBase):
             controller.addAxis(stage, letter).setUnits(units)
 
         target = f"{host}:{port}" if host else com_port
-        self.logger.info("Connecting to Xeryon controller at %s", target)
+        self.report_info(f"Connecting to Xeryon controller at {target}")
         controller.start(do_reset=do_reset, send_settings=send_settings,
                          enable_axes=enable_axes)
         self._controller = controller
@@ -142,7 +142,7 @@ class XeryonController(HardwareMotionBase):
         except TimeoutError as e:
             self.disconnect()
             raise ConnectionError(f"no data from the controller at {target}: {e}") from e
-        self.logger.info("Connected to Xeryon controller at %s", target)
+        self.report_info(f"Connected to Xeryon controller at {target}")
 
     def disconnect(self) -> None:
         """Stop any motion and close the connection.
@@ -162,7 +162,7 @@ class XeryonController(HardwareMotionBase):
             comm.closeCommunication()
             if comm.thread is not None:
                 comm.thread.join(timeout=THREAD_JOIN_TIMEOUT_S)
-        self.logger.info("Disconnected from Xeryon controller")
+        self.report_info("Disconnected from Xeryon controller")
 
     def is_connected(self) -> bool:
         """Return whether the link to the controller is open."""
@@ -193,7 +193,7 @@ class XeryonController(HardwareMotionBase):
     def get_pos(self, letter: Optional[str] = None) -> Optional[float]:  # pylint: disable=W0221
         """Return the encoder position, in the axis's units."""
         axis = self._axis(letter)
-        if axis.getData("EPOS") is None:
+        if not _has_reported(axis, "EPOS"):
             return None
         return float(axis.getEPOS())
 
@@ -216,7 +216,7 @@ class XeryonController(HardwareMotionBase):
     def get_target_pos(self, letter: Optional[str] = None) -> Optional[float]:
         """Return the commanded position (DPOS), in the axis's units."""
         axis = self._axis(letter)
-        if axis.getData("DPOS") is None:
+        if not _has_reported(axis, "DPOS"):
             return None
         return float(axis.getDPOS())
 
@@ -379,6 +379,16 @@ class XeryonController(HardwareMotionBase):
             time.sleep(_POLL_INTERVAL_S)
 
 
+def _has_reported(axis: Axis, tag: str) -> bool:
+    """Return whether the controller has reported ``tag`` for the axis.
+
+    The library seeds EPOS, DPOS and STAT in its cache with the integer 0
+    and stores what the controller sends as a string, so only a string is
+    a value that actually came from the controller.
+    """
+    return isinstance(axis.getData(tag), str)
+
+
 def _status_word(axis: Axis) -> Optional[str]:
     """Return the axis's last status word, or None if none has arrived.
 
@@ -388,8 +398,7 @@ def _status_word(axis: Axis) -> Optional[str]:
     bit check also keeps a single answer from being assembled out of two
     different status words.
     """
-    stat = axis.getData("STAT")
-    return stat if isinstance(stat, str) else None
+    return axis.getData("STAT") if _has_reported(axis, "STAT") else None
 
 
 def _drain_send_queue(comm, timeout: float) -> bool:
