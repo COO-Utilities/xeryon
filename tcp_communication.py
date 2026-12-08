@@ -6,12 +6,16 @@ serial-to-Ethernet terminal server. This module provides the socket half so
 """
 
 import socket
+import time
 from typing import Optional
 
 from .Xeryon import Communication
 
 DEFAULT_CONNECT_TIMEOUT_S = 5.0
 DEFAULT_READ_TIMEOUT_S = 0.01
+
+#: Upper bound on how long to spend discarding stale data after connecting
+STALE_DISCARD_S = 0.5
 
 
 class SocketPort:
@@ -24,6 +28,9 @@ class SocketPort:
             (host, port), timeout=connect_timeout)
         self._socket.settimeout(read_timeout)
         self._buffer = bytearray()
+        self._discard_stale()
+        # The stream may now be mid-line; drop everything up to the first newline
+        self._resync = True
 
     @property
     def is_open(self) -> bool:
@@ -33,14 +40,20 @@ class SocketPort:
     @property
     def in_waiting(self) -> int:
         """Return the number of bytes in *complete* buffered lines.
-        
+
         Complete lines are those terminated with a newline char.
-        This is to ensure that message fragments are not passed to the 
-        calling parent function. Fragments, if not parsed correctly 
-        downstream, can lead to incorrect message interpretation (eg. 
+        This is to ensure that message fragments are not passed to the
+        calling parent function. Fragments, if not parsed correctly
+        downstream, can lead to incorrect message interpretation (eg.
         incorrect STAT values and incorrect position values, etc.)
+
+        The socket is only read when no complete line is buffered. The
+        caller checks this before every line, and reading the socket each
+        time would wait out the read timeout once it is drained, capping
+        parsing at about one line per timeout and letting a backlog grow.
         """
-        self._fill()
+        if b"\n" not in self._buffer:
+            self._fill()
         return self._buffer.rfind(b"\n") + 1
 
     def write(self, data: bytes) -> int:
@@ -78,6 +91,21 @@ class SocketPort:
             self._socket.close()
             self._socket = None
 
+    def _discard_stale(self) -> None:
+        """Throw away data the terminal server buffered before we connected.
+
+        Reads until the socket goes quiet for one read timeout, or for at
+        most STALE_DISCARD_S, so a controller that streams continuously
+        cannot keep this going forever.
+        """
+        deadline = time.monotonic() + STALE_DISCARD_S
+        while time.monotonic() < deadline:
+            try:
+                if not self._socket.recv(4096):
+                    return
+            except (socket.timeout, BlockingIOError):
+                return
+
     def _fill(self) -> None:
         """Read whatever has arrived into the buffer without blocking."""
         if self._socket is None:
@@ -96,6 +124,13 @@ class SocketPort:
                 self.close()
                 return
             self._buffer.extend(chunk)
+            if self._resync:
+                newline = self._buffer.find(b"\n")
+                if newline < 0:
+                    self._buffer.clear()
+                else:
+                    del self._buffer[:newline + 1]
+                    self._resync = False
             if len(chunk) < 4096:
                 return
 
