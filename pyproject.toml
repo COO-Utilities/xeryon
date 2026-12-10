@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=61.0"]
+requires = ["setuptools>=64", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "xeryon"
-version = "0.1.0"
+# Version is taken from the latest git tag (e.g. v1.0.0) by setuptools-scm.
+dynamic = ["version"]
 dependencies = [
   "pyserial",
   "hardware_device_base@git+https://github.com/COO-Utilities/hardware_device_base@v1.0.2"
@@ -50,3 +51,6 @@ xeryon = "."
 [tool.pylint.main]
 # Xeryon.py is vendored from the manufacturer; see VENDOR_PATCHES.md
 ignore = ["Xeryon.py"]
+
+[tool.setuptools_scm]
+# Empty section enables setuptools-scm; the version comes from git tags.
