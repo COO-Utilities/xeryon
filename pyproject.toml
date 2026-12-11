@@ -18,7 +18,7 @@ maintainers = [
     {name = "Michael Langmayr", email = "langmayr@caltech.edu"}
 ]
 readme = "README.md"
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 license = "MIT"
 classifiers = [
   "Programming Language :: Python"
