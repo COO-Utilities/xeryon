@@ -1,5 +1,7 @@
 # Xeryon Motion Controller Library
 
+[![TeamCity](https://img.shields.io/github/checks-status/COO-Utilities/xeryon/main?label=TeamCity)](http://plum.caltech.edu:8112/buildConfiguration/CooUtilities_xeryon) [![version](https://img.shields.io/github/v/tag/COO-Utilities/xeryon?sort=semver&label=version)](https://github.com/COO-Utilities/xeryon/tags) ![python](https://img.shields.io/badge/python-%E2%89%A53.10-blue) <!-- teamcity-status -->
+
 Python interface to Xeryon precision piezo stages, over USB serial or over a serial-to-Ethernet
 terminal server.
 
@@ -12,7 +14,7 @@ use.
 
 ### Prerequisites
 
-- Python 3.8+
+- Python 3.10+
 - `pyserial`, `hardware_device_base`
 - A Xeryon XD-C, XD-M or XD-OEM controller
 
