@@ -8,7 +8,7 @@ This module provides the :class:`Xeryon` controller object, the
 Xeryon piezo motion stages over a serial connection.
 """
 
-import logging
+import logging  # (HISPEC)
 import math
 import threading
 import time
@@ -74,6 +74,18 @@ DEFAULT_POLI_VALUE = 200
 AMPLITUDE_MULTIPLIER = 1456.0
 PHASE_MULTIPLIER = 182
 
+#: (HISPEC) The XD-M-3 controller often drops/ignores commands sent to a 
+#: relayed axis (axes B and C) when they are sent less than ~0.1 seconds
+#: apart. In this version of the code, start(), stop() and stopMovements() 
+#: wait RELAYED_COMMAND_GAP_S when sending commands to relayed axes. 
+#: Everything else is still sent as queued; pacing of other commands is 
+#: left to the caller (e.g. the daemon).
+RELAYED_COMMAND_GAP_S = 0.15
+
+#: (HISPEC) Received bytes are only parsed once their line is complete. If
+#: this many bytes arrive without a newline, they are discarded.
+MAX_UNPARSED_BYTES = 65536
+
 class Xeryon:
     """Top-level controller object.
 
@@ -105,7 +117,7 @@ class Xeryon:
         return len(self.getAllAxis()) <= 1
 
     def start(self, external_communication_thread=False, external_settings_default=None,
-              do_reset=True, send_settings=None):
+              do_reset=True, send_settings=None):  # (HISPEC) added do_reset, send_settings
         """Start the system. Must be called before any other command.
 
         Starts the serial communication, resets all axes, loads and sends
@@ -143,37 +155,36 @@ class Xeryon:
                 "have to be connected, only initialized in the software."
             )
 
-        if send_settings is None:
+        if send_settings is None:  # (HISPEC)
             send_settings = AUTO_SEND_SETTINGS
 
         comm = self.getCommunication().start(external_communication_thread)
 
         # Reset all axes and give the controller time to come back up.
-        if do_reset:
+        if do_reset:  # (HISPEC)
             for axis in self.getAllAxis():
                 axis.reset()
             time.sleep(0.2)
 
         # Load the settings file and push it to the controller.
+        # NOTE (HISPEC): the settings push is NOT paced. On the XD-M-3, 
+        # B/C settings sent too quickly can be dropped.
         self.readSettings(external_settings_default)
-        if send_settings:
+        if send_settings:  # (HISPEC) was: if AUTO_SEND_SETTINGS
             self.sendMasterSettings()
             for axis in self.getAllAxis():
                 axis.sendSettings()
 
         for axis in self.getAllAxis():
-            axis.sendCommand("ENBL=1")
+            self._sendPaced(axis, "ENBL=1")  # (HISPEC) paced
 
         # Request a few settings back so the library's cache is in sync
         # with the controller.
         for axis in self.getAllAxis():
-            axis.sendCommand("HLIM=?")
-            axis.sendCommand("LLIM=?")
-            axis.sendCommand("SSPD=?")
-            axis.sendCommand("PTO2=?")
-            axis.sendCommand("PTOL=?")
+            for command in ["HLIM=?", "LLIM=?", "SSPD=?", "PTO2=?", "PTOL=?"]:
+                self._sendPaced(axis, command)  # (HISPEC) paced
             if "XRTA" in str(axis.stage):
-                axis.sendCommand("ENBL=3")
+                self._sendPaced(axis, "ENBL=3")
 
         if external_communication_thread:
             return comm
@@ -181,8 +192,8 @@ class Xeryon:
     def stop(self):
         """Stop all axes and close the serial communication."""
         for axis in self.getAllAxis():
-            axis.sendCommand("ZERO=0")
-            axis.sendCommand("STOP=0")
+            self._sendPaced(axis, "ZERO=0")  # (HISPEC) paced
+            self._sendPaced(axis, "STOP=0")
             time.sleep(0.001)
             axis.was_valid_DPOS = False
 
@@ -192,17 +203,34 @@ class Xeryon:
     def stopMovements(self):
         """Stop all axes from moving, without closing the communication."""
         for axis in self.getAllAxis():
-            axis.sendCommand("STOP=0")
+            self._sendPaced(axis, "STOP=0")  # (HISPEC) paced
             axis.was_valid_DPOS = False
 
-    def reset(self):
-        """Send RESET to the controller and resend all settings."""
+    def _sendPaced(self, axis, command):
+        """Send ``command`` to ``axis``; after a command for a relayed axis,
+        wait RELAYED_COMMAND_GAP_S so the next one isn't dropped. (HISPEC)"""
+        axis.sendCommand(command)
+        if axis is not self.getAllAxis()[0]:
+            time.sleep(RELAYED_COMMAND_GAP_S)
+
+    def reset(self, send_settings=None):  # (HISPEC) added send_settings
+        """Send RESET to the controller and resend all settings.
+
+        Args:
+            send_settings: If False, reload the settings file into the
+                library's cache but don't push it to the controller, which
+                keeps what it has saved in flash. None means "follow
+                AUTO_SEND_SETTINGS", as in :meth:`start`. (HISPEC)
+        """
+        if send_settings is None:  # (HISPEC)
+            send_settings = AUTO_SEND_SETTINGS
+
         for axis in self.getAllAxis():
             axis.reset()
         time.sleep(0.2)
 
         self.readSettings()
-        if AUTO_SEND_SETTINGS:
+        if send_settings:  # (HISPEC) was: if AUTO_SEND_SETTINGS
             for axis in self.getAllAxis():
                 axis.sendSettings()
 
@@ -957,7 +985,8 @@ class Axis:
     def __timeOutReached(self, start_time, distance):
         """Return True if more time has passed since ``start_time`` (in ms,
         see :func:`getActualTime`) than expected for the stage to travel
-        ``distance`` encoder units, plus a 25% margin.
+        ``distance`` encoder units, times a 3x margin. (HISPEC: the vendor
+        version used a 1.25x margin and did not convert units; see below.)
 
         If a TOUT setting is cached and implies a longer timeout (useful
         for quick, tiny movements where the speed-based estimate is
@@ -977,7 +1006,19 @@ class Axis:
         if speed == 0:
             return False
 
-        timeout_t = (distance / speed * 1000) * 1.25
+        # (HISPEC) ``distance`` is in encoder counts, but the cached SSPD is
+        # in the controller's speed units: 1 um/s for linear stages, 0.01
+        # deg/s for rotary ones. Convert the distance to match before
+        # dividing; otherwise the timeout scales with encoder resolution
+        # (about 1x the travel time on a 1250 nm encoder, 250x on 5 nm).
+        if self.stage.isLineair:
+            distance = self.convertEncoderUnitsToUnits(distance, Units.mu)
+        else:
+            distance = self.convertEncoderUnitsToUnits(distance, Units.deg) * 100
+
+        # (HISPEC) Margin raised from 1.25x to 3x to reduce the chance of false
+        # timeout reports. Extra abs() check added just for redundancy.
+        timeout_t = (abs(distance) / speed * 1000) * 3.0
 
         tout_setting = self.getSetting("TOUT")
         if tout_setting is not None:
@@ -1067,7 +1108,10 @@ class Axis:
 
     def sendSettings(self):
         """Send the stage's encoder-resolution command and every cached
-        setting to the controller."""
+        setting to the controller.
+
+        NOTE (HISPEC): sent back to back, not paced. On the XD-M-3, some 
+        settings for relayed axes (B, C) can be dropped; See RELAYED_COMMAND_GAP_S."""
         self.__sendCommand(str(self.stage.encoderResolutionCommand))
         for tag in self.settings:
             self.__sendCommand(str(tag) + "=" + str(self.getSetting(tag)))
@@ -1210,6 +1254,8 @@ class Communication:
         self.stop_thread = False
         self.thread = None
         self.ser = None
+        self._rx_unparsed_bytes = bytearray()  # (HISPEC) received, not yet parsed
+        self._rx_line_synced = False  # (HISPEC) True once a line end has been seen
 
     def start(self, external_communication_thread=False):
         """Open the serial port and start processing data.
@@ -1233,10 +1279,12 @@ class Communication:
             raise Exception("No COM_port could automatically be found. You should provide it manually.")
 
         try:
-            self.ser = self.openPort()
+            self.ser = self.openPort()  # (HISPEC) was: serial.Serial(...)
             self.ser.flush()
             self.ser.reset_input_buffer()
             self.ser.reset_output_buffer()
+            self._rx_unparsed_bytes.clear()  # (HISPEC)
+            self._rx_line_synced = False
             if external_communication_thread is False:
                 self.stop_thread = False
                 self.thread = threading.Thread(target=self.__processData)
@@ -1255,6 +1303,39 @@ class Communication:
         transport (e.g. a socket) without duplicating this class. (HISPEC)"""
         return serial.Serial(self.COM_port, self.baud, timeout=0.01)
 
+    def _readLines(self, max_lines):
+        """Return up to ``max_lines`` complete lines received so far. (HISPEC)
+
+        Bytes are kept until their line's newline arrives, so a line split
+        across two reads is never parsed as two half-lines. Replaces the
+        vendor code's readline(), which returned whatever had arrived when
+        its timeout expired."""
+        bytes_in_waiting = self.ser.in_waiting
+        if bytes_in_waiting:
+            self._rx_unparsed_bytes += self.ser.read(bytes_in_waiting)
+        unparsed = self._rx_unparsed_bytes
+
+        if not self._rx_line_synced:
+            # The port may have opened in the middle of a line: drop that part.
+            first_newline = unparsed.find(b"\n")
+            if first_newline < 0:
+                return []
+            del unparsed[:first_newline + 1]
+            self._rx_line_synced = True
+
+        lines = []
+        while len(lines) < max_lines:
+            newline_index = unparsed.find(b"\n")
+            if newline_index < 0:
+                break
+            lines.append(bytes(unparsed[:newline_index + 1]).decode(errors="replace"))
+            del unparsed[:newline_index + 1]
+
+        if len(unparsed) > MAX_UNPARSED_BYTES:  
+            # no newline found end for a very long time; clear the buffer and try again
+            unparsed.clear()
+        return lines
+
     def sendCommand(self, command):
         """Queue ``command`` to be written to the serial port by the
         background thread. Thread-safe."""
@@ -1269,7 +1350,7 @@ class Communication:
         """Main loop of the communication thread.
 
         Writes up to 10 queued commands to the serial port, then reads and
-        dispatches up to 10 incoming lines to the right :class:`Axis`
+        dispatches up to 10 complete incoming lines to the right :class:`Axis`
         (based on an "X:" prefix, or the first axis if there is none/it
         doesn't match a known letter). Runs until :meth:`closeCommunication`
         is called (or, with ``external_while_loop``, only a single
@@ -1284,10 +1365,8 @@ class Communication:
                 for command in dataToSend:
                     self.ser.write(str.encode(command.rstrip("\n\r") + "\n"))
 
-                max_to_read = 10
                 try:
-                    while self.ser.in_waiting > 0 and max_to_read > 0:
-                        reading = self.ser.readline().decode()
+                    for reading in self._readLines(10):  # (HISPEC) complete lines only
                         if "=" in reading:
                             if len(reading.split(":")) == 2:
                                 axis = self.xeryon_object.getAxis(reading.split(":")[0])
@@ -1298,27 +1377,50 @@ class Communication:
                             else:
                                 axis = self.xeryon_object.axis_list[0]
                                 axis.receiveData(reading)
-
-                        max_to_read -= 1
                 except Exception as e:
-                    logger.error("%s%s", getTimestampPrefix(), e)
+                    logger.error("%s%s", getTimestampPrefix(), e)  # (HISPEC) was: print()
 
                 if external_while_loop is True:
                     return None
 
-            self.ser.reset_input_buffer()
-            self.ser.reset_output_buffer()
-            self.ser.close()
-            logger.info("%sCommunication has stopped.", getTimestampPrefix())
+                time.sleep(0.005)  # (HISPEC) keep the loop from spinning a full CPU core
+
+            # Buffer Cleanup (HISPEC): send whatever is still queued (e.g. the
+            # ZERO/STOP commands from Xeryon.stop()) and wait until it has
+            # physically left the port before closing. The old code called
+            # reset_output_buffer() here, which discards untransmitted bytes.
+            if self.ser.is_open:
+                with self._lock:
+                    remaining = self.readyToSend[:]
+                    del self.readyToSend[:]
+                for command in remaining:
+                    self.ser.write(str.encode(command.rstrip("\n\r") + "\n"))
+                self.ser.flush()  # blocks until the output buffer is transmitted
+                self.ser.reset_input_buffer()
+                self.ser.close()
+            logger.info("%sCommunication has stopped.", getTimestampPrefix())  # (HISPEC) was: print()
         except Exception as e:
+            # (HISPEC) was: print()
             logger.error("%sAn error has occurred that crashed the communication thread.",
                          getTimestampPrefix())
             logger.error("%s%s", getTimestampPrefix(), e)
             raise OSError("An error has occurred that crashed the communication thread. \n" + str(e))
 
-    def closeCommunication(self):
-        """Signal the communication thread to stop and close the port."""
+    def closeCommunication(self, timeout=2.0):  # (HISPEC) added timeout
+        """Signal the communication thread to stop and close the port.
+
+        (HISPEC) Blocks until the thread has sent every queued command,
+        drained the port and closed it, or until ``timeout`` seconds have
+        passed, so commands queued just before (e.g. STOP) are not lost.
+        """
         self.stop_thread = True
+        # (HISPEC) Wait for the thread to finish its buffer cleanup.
+        thread = self.thread
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout)
+            if thread.is_alive():
+                logger.error("%sCommunication thread did not stop within %.1f s.",
+                             getTimestampPrefix(), timeout)
 
 class Stage(Enum):
     """Supported stage types.
@@ -1437,9 +1539,9 @@ def outputConsole(message, error=False):
     if OUTPUT_TO_CONSOLE is True:
         prefix = getTimestampPrefix()
         if error is True:
-            logger.error("%s%s", prefix, message)
+            logger.error("%s%s", prefix, message)  # (HISPEC) was: print() in red
         else:
-            logger.info("%s%s", prefix, message)
+            logger.info("%s%s", prefix, message)  # (HISPEC) was: print()
 
 
 def is_numeric(value):

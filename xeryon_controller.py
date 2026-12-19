@@ -165,23 +165,26 @@ class XeryonController(HardwareMotionBase):
         comm = self._controller.getCommunication()
         return bool(comm.ser is not None and comm.ser.is_open and not comm.stop_thread)
 
-    def home(self, letter: Optional[str] = None, blocking: bool = False) -> bool:  # pylint: disable=W0221
-        """Search the encoder index, which is what references an axis.
-
-        The search is done in the positive direction. This ensures the focus 
-        axes of the fiber alignment mechanisms (FAMs) are moved forward first, 
-        away from the sides of the FEI enclosure. That reduces the chance of 
-        colliding the science fibers into the enclosure.
+    def home(self, letter: Optional[str] = None, blocking: bool = False,
+            direction: int = 1) -> bool:  # pylint: disable=W0221
+        """Search for the encoder index, which is what references an axis.
 
         :param str letter: Axis letter, optional on a one-axis controller.
-        :param bool blocking: Wait for the index to be found.
+        :param bool blocking: Wait for the index to be found. On an axis that
+            is already referenced this can return before the new search ends.
+        :param int direction: 1 to search in the positive direction, 0 for
+            the negative direction.
         :return: True if the index was found, or if the search was started
             and not waited for.
         """
+        if direction not in (0, 1):
+            raise ValueError(f"direction must be 0 or 1, received {direction!r}")
+        direction = int(direction)  # this ensures the command is always INDX=0 or INDX=1
         axis = self._axis(letter)
         if blocking:
-            return bool(axis.findIndex(forceWaiting=True, direction=1))
-        axis.sendCommand("INDX=1")
+            return bool(axis.findIndex(forceWaiting=True, direction=direction))
+        axis.sendCommand(f"INDX={direction}")
+        axis.was_valid_DPOS = False  # as findIndex() does
         return True
 
     def is_homed(self, letter: Optional[str] = None) -> bool:  # pylint: disable=W0221
