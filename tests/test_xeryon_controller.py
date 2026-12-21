@@ -5,9 +5,9 @@ import time
 from collections import deque
 
 import pytest
+import serial
 
 from xeryon import Stage, Units, XeryonController
-from xeryon.tcp_communication import TcpCommunication
 from xeryon.xeryon_controller import _status_word, resolve_stage, resolve_units
 
 # 5 nm encoder resolution: 1 mm is 200000 encoder units
@@ -164,7 +164,7 @@ def connect_fixture(monkeypatch, settings_file):
                  **kwargs):
         letters = "".join(letter for letter, _ in axes)
         port = port if port is not None else FakePort(letters)
-        monkeypatch.setattr(TcpCommunication, "openPort", lambda self: port)
+        monkeypatch.setattr(serial, "serial_for_url", lambda *args, **kwargs: port)
         if settings is not None:
             with open(settings_file, "w", encoding="utf-8") as f:
                 f.write(settings)
@@ -215,7 +215,7 @@ def test_connect_enables_the_amplifiers(connect):
 
 def test_connect_raises_when_the_controller_is_silent(monkeypatch, settings_file):
     port = FakePort("AB", silent=True)
-    monkeypatch.setattr(TcpCommunication, "openPort", lambda self: port)
+    monkeypatch.setattr(serial, "serial_for_url", lambda *args, **kwargs: port)
     controller = XeryonController(settings_file=settings_file, log=False)
     controller.add_axis("A", Stage.XLS_5_3N)
     controller.add_axis("B", Stage.XLS_5_3N)
@@ -449,6 +449,12 @@ def test_blocking_home_returns_once_the_encoder_is_valid(connect):
     controller, port = connect()
     assert controller.home("A", blocking=True)
     assert "A:INDX=1" in port.written
+
+
+def test_blocking_home_searches_in_the_given_direction(connect):
+    controller, port = connect()
+    assert controller.home("A", blocking=True, direction=0)
+    assert "A:INDX=0" in port.written
 
 
 def test_blocking_home_waits_out_the_index_search(connect):

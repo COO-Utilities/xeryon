@@ -27,11 +27,10 @@ them all.
 
    Both default to the original vendor behavior for the library.
 
-2. `Communication.openPort()`.
+2. `Communication.start()` opens the port with `serial.serial_for_url()`.
 
-   The serial port construction moved out of `Communication.start()` into a method, so
-   `TcpCommunication` in `tcp_communication.py` can serve a socket instead of duplicating the
-   class. Upstream behavior is unchanged.
+   A device path opens exactly as `serial.Serial()` did; a `socket://host:port` URL reaches the
+   controller through a serial-to-Ethernet terminal server.
 
 3. `outputConsole()` and the communication thread log instead of printing.
 

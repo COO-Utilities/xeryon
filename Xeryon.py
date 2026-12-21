@@ -1279,7 +1279,8 @@ class Communication:
             raise Exception("No COM_port could automatically be found. You should provide it manually.")
 
         try:
-            self.ser = self.openPort()  # (HISPEC) was: serial.Serial(...)
+            # (HISPEC) was: serial.Serial(...); serial_for_url also opens "socket://host:port"
+            self.ser = serial.serial_for_url(self.COM_port, self.baud, timeout=0.01)
             self.ser.flush()
             self.ser.reset_input_buffer()
             self.ser.reset_output_buffer()
@@ -1296,12 +1297,6 @@ class Communication:
             outputConsole("An error occurred while trying to connect to COM: " + str(self.COM_port), True)
             outputConsole(str(e), True)
             raise Exception("Could not connect to COM " + str(self.COM_port))
-
-    def openPort(self):
-        """Open and return the port object the communication thread reads
-        and writes. Overridable so a subclass can supply a different
-        transport (e.g. a socket) without duplicating this class. (HISPEC)"""
-        return serial.Serial(self.COM_port, self.baud, timeout=0.01)
 
     def _readLines(self, max_lines):
         """Return up to ``max_lines`` complete lines received so far. (HISPEC)
