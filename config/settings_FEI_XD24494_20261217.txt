@@ -1,5 +1,5 @@
 INFO=4
-POLI=1
+POLI=30
 
 
 A:% S_202505_050-XVP_80_5
@@ -7,7 +7,7 @@ A:% For use with Windows Interface V4_2_59
 A:% payload: 560g	
 A:% environment: 	
 A:INFO=4
-A:POLI=97
+A:POLI=30
 A:FREQ=88000
 A:FRQ2=86000
 A:HFRQ=89000
@@ -28,8 +28,8 @@ A:ISPD=2 %TRANS
 A:ACCE=8
 A:DECE=2
 A:ILIM=200000
-A:ELIM=0%800000
-A:SLIM=500000%50000 heeft ook al eens geholpen met stapjes zetten
+A:ELIM=0
+A:SLIM=500000
 A:ENCD=1
 A:ACTD=0
 A:ENCO=-709998
@@ -55,7 +55,7 @@ A:FILP=1
 A:COMP=0
 A:DLAY=5
 A:DTIM=10
-A:ECHO=0
+A:ECHO=1
 A:INDA=1
 A:ENBR=1
 A:ENBL=0
@@ -75,13 +75,12 @@ A:% NPT: these settings are Not Passed Through (NPT) by the windows interface, t
 A:% TRANS: these settings are translated by the windows interface before being sent to the controller.
 
 
-
 B:% S_202505_048-XLS_3_80_5
 B:% For use with Windows Interface V4_2_59
-B:% payload:
+B:% payload: 300g
 B:% environment: 	
-B:INFO=4
-B:POLI=97
+B:INFO=2
+B:POLI=30
 B:FREQ=87000
 B:FRQ2=86000
 B:HFRQ=88000
@@ -92,18 +91,18 @@ B:PROP=130
 B:PRO2=60
 B:MPRO=250
 B:INTF=35
-B:MASS=200
-B:MMAS=1000
-B:ZON1=0.001
-B:ZON2=0.01
+B:MASS=200 % TRANS
+B:MMAS=1000 %NPT
+B:ZON1=0.001 %TRANS
+B:ZON2=0.01 %TRANS
 B:MSPD=50
-B:SSPD=5
-B:ISPD=10
+B:SSPD=5 %TRANS
+B:ISPD=10 %TRANS
 B:ACCE=7		
 B:DECE=3	
 B:ILIM=200000
-B:ELIM=0%800000
-B:SLIM=500000%50000 heeft ook al eens geholpen met stapjes zetten
+B:ELIM=0
+B:SLIM=500000
 B:ENCD=1
 B:ACTD=1
 B:ENCO=-40000
@@ -113,11 +112,11 @@ B:TOUT=1000
 B:TOU2=60
 B:TOU3=0
 B:PHAC=0
-B:PHAS=90
+B:PHAS=90 %TRANS
 B:DUCO=1
-B:MIMP=25
-B:MAMP=45
-B:AMPL=45
+B:MIMP=25 %TRANS
+B:MAMP=45 %TRANS
+B:AMPL=45 %TRANS
 B:DUTY=32768
 B:OFSA=0
 B:OFSB=0
@@ -135,23 +134,26 @@ B:ENBR=1
 B:ENBL=0
 B:GPIO=0
 B:PLIM=0
-B:UART=0
-B:PWMF=1000
+B:UART=0 %NPT
+B:PWMF=1000 %NPT
 B:TRGS=0
 B:TRGW=0
 B:TRGP=0
 B:TRGN=0
-B:STPS=1
-B:LEAD=0
-B:FLAG=0
+B:STPS=1%NPT
+B:LEAD=0 %NPT
+B:FLAG=0 %NPT
+B:% generated with version 6.2 	
+B:% NPT: these settings are Not Passed Through (NPT) by the windows interface, thus are not sent to the controller.
+B:% TRANS: these settings are translated by the windows interface before being sent to the controller.
 
 
 C:% S_202504_148-XLS_3_40_5
 C:% For use with Windows Interface V4_2_59
 C:% payload: 220g
 C:% environment: 	
-C:INFO=4
-C:POLI=97
+C:INFO=2
+C:POLI=30
 C:FREQ=88000
 C:FRQ2=86500
 C:HFRQ=89000
@@ -172,8 +174,8 @@ C:ISPD=10 %TRANS
 C:ACCE=10
 C:DECE=5
 C:ILIM=200000
-C:ELIM=0%800000
-C:SLIM=500000%50000 heeft ook al eens geholpen met stapjes zetten
+C:ELIM=0
+C:SLIM=500000
 C:ENCD=1
 C:ACTD=1
 C:ENCO=5000
@@ -217,3 +219,5 @@ C:FLAG=0 %NPT
 C:% generated with version 6.2 	
 C:% NPT: these settings are Not Passed Through (NPT) by the windows interface, thus are not sent to the controller.
 C:% TRANS: these settings are translated by the windows interface before being sent to the controller.
+
+

@@ -88,7 +88,6 @@ class XeryonController(HardwareMotionBase):
     def connect(self, host: Optional[str] = None, port: Optional[int] = None,  # pylint: disable=W0221,R0913
                 com_port: Optional[str] = None, *, baudrate: int = DEFAULT_BAUDRATE,
                 do_reset: bool = False, send_settings: bool = False,
-                enable_axes: bool = False,
                 data_timeout: float = DEFAULT_DATA_TIMEOUT_S) -> None:
         """Connect to the controller over TCP or USB serial.
 
@@ -102,10 +101,6 @@ class XeryonController(HardwareMotionBase):
         :param bool send_settings: Push the settings file to the controller.
             Off by default, leaving the controller on what it has in flash,
             and rejected outright over TCP, where it does not work.
-        :param bool enable_axes: Send ENBL=1 to every axis on connect. Off by
-            default: closing the loop on an axis whose commanded position
-            differs from where it sits makes it drive there, which is not
-            something connecting should decide. Use close_loop() instead.
         :param float data_timeout: How long to wait for the controller to
             report a position before declaring the connection dead. 0 skips
             the check.
@@ -132,8 +127,7 @@ class XeryonController(HardwareMotionBase):
 
         target = f"{host}:{port}" if host else com_port
         self.report_info(f"Connecting to Xeryon controller at {target}")
-        controller.start(do_reset=do_reset, send_settings=send_settings,
-                         enable_axes=enable_axes)
+        controller.start(do_reset=do_reset, send_settings=send_settings)
         self._controller = controller
         self._set_connected(True)
 
@@ -171,18 +165,26 @@ class XeryonController(HardwareMotionBase):
         comm = self._controller.getCommunication()
         return bool(comm.ser is not None and comm.ser.is_open and not comm.stop_thread)
 
-    def home(self, letter: Optional[str] = None, blocking: bool = False) -> bool:  # pylint: disable=W0221
-        """Search the encoder index, which is what references an axis.
+    def home(self, letter: Optional[str] = None, blocking: bool = False,
+            direction: int = 1) -> bool:  # pylint: disable=W0221
+        """Search for the encoder index, which is what references an axis.
 
         :param str letter: Axis letter, optional on a one-axis controller.
-        :param bool blocking: Wait for the index to be found.
+        :param bool blocking: Wait for the index to be found. On an axis that
+            is already referenced this can return before the new search ends.
+        :param int direction: 1 to search in the positive direction, 0 for
+            the negative direction.
         :return: True if the index was found, or if the search was started
             and not waited for.
         """
+        if direction not in (0, 1):
+            raise ValueError(f"direction must be 0 or 1, received {direction!r}")
+        direction = int(direction)  # this ensures the command is always INDX=0 or INDX=1
         axis = self._axis(letter)
         if blocking:
-            return bool(axis.findIndex(forceWaiting=True))
-        axis.sendCommand("INDX=0")
+            return bool(axis.findIndex(forceWaiting=True, direction=direction))
+        axis.sendCommand(f"INDX={direction}")
+        axis.was_valid_DPOS = False  # as findIndex() does
         return True
 
     def is_homed(self, letter: Optional[str] = None) -> bool:  # pylint: disable=W0221
@@ -221,18 +223,17 @@ class XeryonController(HardwareMotionBase):
         return float(axis.getDPOS())
 
     def is_moving(self, letter: Optional[str] = None) -> bool:
-        """Return whether the axis is driving towards a position.
+        """Return whether the axis is being driven.
 
-        The position-reached bit stays low whenever the axis isn't sitting on
-        a commanded position, including while it is parked with the loop
-        open, so on its own it cannot tell a move from an idle stage; the
-        motor-on bit is what separates the two.
+        The motor is on only while the stage is actively moving: it switches
+        off once the stage settles within PTOL, and back on only if the stage
+        leaves PTOL.
         """
         axis = self._axis(letter)
         stat = _status_word(axis)
         if stat is None:
             return False
-        return bool(axis.isMotorOn(stat)) and not bool(axis.isPositionReached(stat))
+        return bool(axis.isMotorOn(stat))
 
     def close_loop(self, letter: Optional[str] = None, enable: bool = True) -> bool:  # pylint: disable=W0221
         """Enable or disable closed-loop control (ENBL) on the axis."""
@@ -249,6 +250,7 @@ class XeryonController(HardwareMotionBase):
         axes = [self._axis(letter)] if letter is not None else self._all_axes()
         for axis in axes:
             axis.sendCommand("STOP=0")
+            axis.was_valid_DPOS = False
 
     def flush_commands(self, timeout: float = SEND_DRAIN_TIMEOUT_S) -> bool:
         """Wait for queued commands to reach the controller.
