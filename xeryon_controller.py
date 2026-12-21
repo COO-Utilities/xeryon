@@ -15,7 +15,6 @@ from typing import Dict, List, Optional, Tuple, Union
 from hardware_device_base import HardwareMotionBase
 
 from .Xeryon import Axis, Stage, Units, Xeryon
-from .tcp_communication import TcpCommunication
 
 DEFAULT_BAUDRATE = 115200
 
@@ -93,7 +92,7 @@ class XeryonController(HardwareMotionBase):
 
         :param str host: Terminal server hostname or address.
         :param int port: Terminal server port.
-        :param str com_port: Serial device, as an alternative to host/port.
+        :param str com_port: Serial device or pyserial URL, as an alternative to host/port.
         :param int baudrate: Baudrate, for a serial connection.
         :param bool do_reset: Reset the axes on connect. Off by default: a
             reset invalidates the encoder index, and reconnecting to a
@@ -118,15 +117,14 @@ class XeryonController(HardwareMotionBase):
                 "pushing the settings file does not work over the terminal server; "
                 "configure the controller over USB with the Xeryon interface instead")
 
+        if host:
+            com_port = f"socket://{host}:{int(port)}"
         controller = Xeryon(COM_port=com_port, baudrate=baudrate,
                             settings_filename=self.settings_file)
-        if host:
-            controller.comm = TcpCommunication(controller, host, int(port))
         for letter, stage, units in self._specs:
             controller.addAxis(stage, letter).setUnits(units)
 
-        target = f"{host}:{port}" if host else com_port
-        self.report_info(f"Connecting to Xeryon controller at {target}")
+        self.report_info(f"Connecting to Xeryon controller at {com_port}")
         controller.start(do_reset=do_reset, send_settings=send_settings)
         self._controller = controller
         self._set_connected(True)
@@ -135,8 +133,8 @@ class XeryonController(HardwareMotionBase):
             self._wait_for_data(data_timeout)
         except TimeoutError as e:
             self.disconnect()
-            raise ConnectionError(f"no data from the controller at {target}: {e}") from e
-        self.report_info(f"Connected to Xeryon controller at {target}")
+            raise ConnectionError(f"no data from the controller at {com_port}: {e}") from e
+        self.report_info(f"Connected to Xeryon controller at {com_port}")
 
     def disconnect(self) -> None:
         """Stop any motion and close the connection.

@@ -7,8 +7,6 @@ Exposes:
 """
 
 from .Xeryon import Axis, Stage, Units, Xeryon
-from .tcp_communication import SocketPort, TcpCommunication
 from .xeryon_controller import XeryonController
 
-__all__ = ["XeryonController", "Stage", "Units", "Xeryon", "Axis",
-           "TcpCommunication", "SocketPort"]
+__all__ = ["XeryonController", "Stage", "Units", "Xeryon", "Axis"]
