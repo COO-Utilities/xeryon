@@ -75,6 +75,12 @@ class SocketPort:
         del self._buffer[:newline + 1]
         return line
 
+    def read(self, size: int = 1) -> bytes:
+        """Return up to ``size`` buffered bytes."""
+        data = bytes(self._buffer[:size])
+        del self._buffer[:size]
+        return data
+
     def flush(self) -> None:
         """Present for serial compatibility; sends are never buffered here."""
 

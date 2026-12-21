@@ -13,14 +13,14 @@ from xeryon.xeryon_controller import _status_word, resolve_stage, resolve_units
 # 5 nm encoder resolution: 1 mm is 200000 encoder units
 ENCODER_UNITS_PER_MM = 200_000
 
-# Bit 5 (motor on), bit 8 (encoder valid), bit 10 (position reached)
-STAT_IDLE_REFERENCED = (1 << 5) | (1 << 8) | (1 << 10)
+# Bit 8 (encoder valid), bit 10 (position reached); the motor is off once settled
+STAT_IDLE_REFERENCED = (1 << 8) | (1 << 10)
 
 # Bit 5 (motor on), bit 9 (searching index)
 STAT_SEARCHING_INDEX = (1 << 5) | (1 << 9)
 
-# Bit 5 (motor on), bit 10 (position reached): idle, encoder not valid
-STAT_IDLE_UNREFERENCED = (1 << 5) | (1 << 10)
+# Bit 10 (position reached): idle, encoder not valid
+STAT_IDLE_UNREFERENCED = 1 << 10
 
 POLL_PERIOD_S = 0.01
 
@@ -113,6 +113,14 @@ class FakePort:
         with self._lock:
             return self._pending.popleft().encode() if self._pending else b""
 
+    def read(self, size=1):
+        """Return whole queued lines from the controller, up to ``size`` bytes."""
+        with self._lock:
+            data = bytearray()
+            while self._pending and len(data) + len(self._pending[0]) <= size:
+                data += self._pending.popleft().encode()
+            return bytes(data)
+
     def commands(self, tag):
         """Return every command written for the given tag."""
         with self._lock:
@@ -200,9 +208,9 @@ def test_connect_refuses_to_push_settings_over_tcp(connect):
         connect(send_settings=True)
 
 
-def test_connect_does_not_enable_the_amplifiers(connect):
+def test_connect_enables_the_amplifiers(connect):
     _, port = connect()
-    assert port.commands("ENBL") == []
+    assert port.commands("ENBL") == ["A:ENBL=1", "B:ENBL=1"]
 
 
 def test_connect_raises_when_the_controller_is_silent(monkeypatch, settings_file):
@@ -233,7 +241,20 @@ def test_home_starts_an_index_search(connect):
     controller, port = connect()
     controller.home("A")
     assert controller.flush_commands()
+    assert "A:INDX=1" in port.written
+
+
+def test_home_searches_in_the_given_direction(connect):
+    controller, port = connect()
+    controller.home("A", direction=0)
+    assert controller.flush_commands()
     assert "A:INDX=0" in port.written
+
+
+def test_home_rejects_an_unknown_direction(connect):
+    controller, _ = connect()
+    with pytest.raises(ValueError):
+        controller.home("A", direction=2)
 
 
 def test_stop_without_a_letter_halts_every_axis(connect):
@@ -427,7 +448,7 @@ def test_blocking_set_pos_waits_for_the_position(connect):
 def test_blocking_home_returns_once_the_encoder_is_valid(connect):
     controller, port = connect()
     assert controller.home("A", blocking=True)
-    assert "A:INDX=0" in port.written
+    assert "A:INDX=1" in port.written
 
 
 def test_blocking_home_waits_out_the_index_search(connect):
@@ -481,9 +502,10 @@ def test_target_pos_reports_the_commanded_position(connect):
 @pytest.mark.parametrize("enable,command", [(True, "A:ENBL=1"), (False, "A:ENBL=0")])
 def test_close_loop_sends_enbl(connect, enable, command):
     controller, port = connect()
+    sent_on_connect = len(port.commands("ENBL"))
     assert controller.close_loop("A", enable=enable)
     assert controller.flush_commands()
-    assert port.commands("ENBL") == [command]
+    assert port.commands("ENBL")[sent_on_connect:] == [command]
 
 
 # -- status ------------------------------------------------------------------
