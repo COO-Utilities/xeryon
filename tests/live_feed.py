@@ -11,6 +11,7 @@ move timings and problems (malformed lines, EPOS jumps on an idle axis).
 Type at the > prompt:
     B -19.9          move axis B to -19.9 mm and time it
     B:DPOS=-3980000  any raw command (a DPOS command is timed too)
+    nojump C         toggle the EPOS jump warnings for axis C (e.g. an empty channel)
     q                quit (Ctrl-C works too; nothing is sent to the controller on exit)
 Commands must look like X:TAG=value or X:TAG=? ; anything else (e.g. a typo
 like B:DPOS:-4000000, which the controller treats as a move to 0) is refused.
@@ -83,6 +84,7 @@ def main(scr, port):
 
     state = {L: {"EPOS": None, "DPOS": None, "STAT": None} for L in "ABC"}
     last_command = {}
+    no_jump = set()          # axes whose EPOS jump warnings are turned off
     watch = None             # [axis, time sent, "waiting"/"moving", target counts]
     nbytes = nlines = bad_lines = jumps = 0
     t_rate = time.monotonic()
@@ -111,7 +113,7 @@ def main(scr, port):
                 stat = state[axis]["STAT"]
                 idle = stat is not None and not (stat >> 5 & 1)
                 quiet = time.monotonic() - last_command.get(axis, 0) > COMMAND_GRACE_S
-                if previous is not None and idle and quiet and abs(value - previous) > JUMP_COUNTS:
+                if axis not in no_jump and previous is not None and idle and quiet and abs(value - previous) > JUMP_COUNTS:
                     jumps += 1
                     note(f"?? {axis} EPOS jumped {previous} -> {value} while idle")
                 state[axis]["EPOS"] = value
@@ -182,6 +184,11 @@ def main(scr, port):
             if command.lower() == "q":
                 return
             parts = command.split()
+            if len(parts) == 2 and parts[0].lower() == "nojump" and parts[1].upper() in state:
+                letter = parts[1].upper()
+                no_jump ^= {letter}
+                note(f"   EPOS jump warnings for {letter}: " + ("off" if letter in no_jump else "on"))
+                continue
             if len(parts) == 2 and parts[0].upper() in state:
                 try:
                     command = f"{parts[0].upper()}:DPOS={mm_to_counts(float(parts[1]))}"

@@ -102,7 +102,7 @@ For example, to update the POLI values for B and C explicitly:
 
 This guards against saving settings that cause poor behavior. Note that a longer test is done in Step 8 with move\_soak, so this is just a short test.
 
-1. In the Step 3 session, reference each axis in your usual order and make one small move each. For example, for the redFAM in Dec 2026, I did:
+1. In the Step 3 session, reference each axis in your usual order and make one small move each. For example, for the redFAM in Dec 2026, I did the following shown below. Note - do not try to reference or move a disconnected axis:
 
    ```python
    yAxis.findIndex(direction=0); yAxis.setDPOS(-0.5)
@@ -151,11 +151,11 @@ This guards against saving settings that cause poor behavior. Note that a longer
    - Your desired settings should appear for all stages. In this procedure, POLI now reads 30 on A, B and C, and ECHO reads 1 on A.
    - The raw lines are clean.
 4. If something you tried to change does not change, you can repeat Step 3 and 5.
-5. Reference all three axes and make one small move each, as in Step 4. Then `exit()`.
+5. Reference all three axes (skip any empty channels though) and make one small move each, as in Step 4. Then `exit()`.
 
 ## Step 7: Communication checks (for POLI updates specifically)
 
-This step checks that the communicates are clean and reliable; you only really need to check them if you changed comms settings, like POLI.
+This step checks that the communications are clean and reliable; you only really need to check them if you changed comms settings, like POLI.
 
 Here we talk to the controller directly, without the library. The checks take about 3 minutes to run. They confirm that B and C answer through A and that the 0.1 s spacing limit holds on this unit. In a terminal, in the folder with reply\_count, run:
 
@@ -240,25 +240,30 @@ last reply +0.09 s after last send
 
 Optional:
 
-`python3 live_feed.py <devname>` shows each axis’s position, target and status without the full data stream, and times moves typed as `B -19.9` (mm). The status bar at the very top also shows if there were any “bad lines” as well as how saturated the data line is. If you run it for a few minutes, it should show 0 bad lines and ideally <70% line usage.
+`python3 live_feed.py <devname>` shows each axis’s position, target and status without the full data stream, and times moves typed as `B -19.9` (mm). The status bar at the very top also shows if there were any “bad lines” as well as how saturated the data line is. If you run it for a few minutes, it should show 0 bad lines and ideally <70% line usage.\
+NOTE: if you have a disconnected axis, you can enter `nojump C` (or any axis) into the prompt to disable EPOS jump warnings that can fill the stream.
 
 ## Step 8: (Optional) Long soak
 
 The soak runs 3600 cycles of six small moves (21,600 moves total). This takes about 3.2 hours for the preset example. The axes must still be referenced from Step 6.
+1. In `move_soak.py` set:
+   1. `COM_PORT = <your devname>`
+   2. `SETTINGS_FILENAME = <your settings file>`
+   3. `POSES` to match valid positions for your unit
+   4. If you have a channel with no stage connected, include that channel in `DISABLED_AXES` (ex: `DISABLED_AXES = "C"` if the third channel is disconnected). Otherwise, `DISABLED_AXES = ""` if all channels have a connected stage.
+2. `python3 move_soak.py 3600`
 
-`python3 move_soak.py 3600 -`
-
-The script automatically sends STOP to all axes and exits if a move fails, so as long as the `POSES` are valid and safe positions to move to, it should be okay to run this on its own. A move is considered to have failed if the motor does not come on within 2 s, if a fault bit appears while it moves (thermal, error limit, safety timeout, position fail), or if it does not settle within 15 s at its target (within PTO2).
+The script automatically sends STOP to all enabled axes and exits if a move fails, so as long as the `POSES` are valid and safe positions to move to, it should be okay to run this on its own. A move is considered to have failed if the motor does not come on within 2 s, if a fault bit appears while it moves (thermal, error limit, safety timeout, position fail), or if it does not settle within 15 s at its target (within PTO2).
 
 Pass Condition: \
 Every move OK on every axis and reasonable settling times. Note that settling times depend on the poses. Here is an example of a passing final result from a lengthy scan:
 
 ```bash
--- Summary (ECHO=1, gap=0 s), times in s: motor-on / settled --
-  A: 7200/7200 ok   motor-on median 0.06 max 0.08   settled median 0.62 max 1.17
-  B: 7200/7200 ok   motor-on median 0.08 max 0.12   settled median 0.50 max 0.73
-  C: 7200/7200 ok   motor-on median 0.07 max 0.10   settled median 0.37 max 0.40
-Saved move_soak_echo1_gap0_20261217_162914.csv
+-- Summary (ECHO=1), times in s: motor-on / settled --
+  A: 7200/7200 ok   motor-on median 0.06 max 0.08   settled median 0.75 max 0.90
+  B: 7200/7200 ok   motor-on median 0.07 max 0.10   settled median 0.59 max 1.12
+  C: 7200/7200 ok   motor-on median 0.07 max 0.10   settled median 0.40 max 0.52
+Saved move_soak_echo1_20261221_170126.csv
 ```
 
 ## If something goes wrong
@@ -270,5 +275,6 @@ Saved move_soak_echo1_gap0_20261217_162914.csv
 | B and C do not answer queries | A:ECHO is 0 | Check A:ECHO in the file and in `check_settings()` or via an A:ECHO=? query directly to the stage |
 | Wrong SRNO | Wrong devname | Check that you have the right devname for your desired unit |
 | Garbled or broken lines | A:POLI=1 saved, or two programs on the port | Push the file (including POLI=30); close other programs. |
+| No data at all (0 B/s in `live_feed.py`), SRNO None, even though the device shows in lsusb | USB cable may be plugged into a non-master board's port on the controller | Make sure you are plugged into the "Master USB" port |
 
 To roll back settings, push the unit’s original known-good file (Step 3 with that file), check it, and save it (Step 5). The Step 2 log shows what the flash held before.

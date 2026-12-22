@@ -27,8 +27,8 @@ from Xeryon import Xeryon, Stage  # pylint: disable=wrong-import-position
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 SETTINGS_FILENAME = os.path.join(REPO_DIR, "config", "settings_FEI_XD24494_20261217.txt")
-COM_PORT = "/dev/serial/by-id/usb-Xeryon_XD-C_2423430353435110F0FF-if00"
-#COM_PORT = "/dev/ttyACM0"
+#COM_PORT = "/dev/serial/by-id/usb-Xeryon_XD-C_2423430353435110F0FF-if00"
+COM_PORT = "/dev/ttyACM0"
 
 DO_RESET, SEND_SETTINGS = False, False
 
