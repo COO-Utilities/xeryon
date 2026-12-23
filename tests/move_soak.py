@@ -1,25 +1,22 @@
 """Back-and-forth move soak with timing, through the vendor library.
 
 Pushes no settings and does no reset: it runs on whatever the controller holds.
-All three axes must already be referenced (reference them as usual first).
+Every axis is moved except those in DISABLED_AXES, whose entries in POSES are
+skipped (e.g. setting "C" for an empty third channel will ignore its POSES 
+position and will also not move or test that stage).
+The moved axes must already be referenced (reference them as usual first).
 Uses the repo's Xeryon.py and config/ folder, wherever it is run from:
 
-    python3 move_soak.py [cycles] [echo] [port] [gap]
-    python3 move_soak.py 30                     # USB (COM_PORT below), ECHO unchanged
+    python3 move_soak.py [cycles] [echo] [port]
+    python3 move_soak.py 30                     # COM_PORT below, ECHO unchanged
     python3 move_soak.py 30 0                   # set ECHO=0 for this run (not saved)
-    python3 move_soak.py 30 - socket://192.168.29.100:10015         # terminal server
-    python3 move_soak.py 30 - socket://192.168.29.100:10015 0.15    # ... with command spacing
+    python3 move_soak.py 30 - /dev/<devname...> # another port
 
 `echo`  0 or 1 sets ECHO for this run only (not saved); - leaves it as is.
-`port`  a device path or a pyserial URL (socket://host:port); default COM_PORT.
-`gap`   minimum seconds between commands written to the controller.
-        Default 0: no spacing, the library sends exactly as it normally does.
+`port`  the controller's device path; default COM_PORT.
 
-The library itself only parses complete lines. The port given to it here
-adds three things for these tests: socket:// URLs work, data a terminal
-server stored before connecting is dropped, and writes can be spaced (gap).
-Ctrl-C stops early and still prints the summary. Results also go to
-move_soak_echo<E>_gap<G>_<time>.csv.
+The Xeryon library is used as-committed. Ctrl-C stops early and still prints the 
+summary. Results also go to move_soak_echo<E>_<time>.csv.
 
 NOTE: Make sure to update the SETTINGS_FILENAME and COM_PORT for your desired system!
 """
@@ -28,22 +25,21 @@ import os
 import statistics
 import sys
 import time
-import types
 
-import serial
 # Use the repo's own library (Xeryon.py, one folder up) and its config folder
 REPO_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, REPO_DIR)
-import Xeryon as Xeryon_HISPEC  # pylint: disable=wrong-import-position
 from Xeryon import Xeryon, Stage  # pylint: disable=wrong-import-position
 
-COM_PORT = "/dev/serial/by-id/usb-Xeryon_XD-C_2423430353435110F0FF-if00"
-#COM_PORT = "/dev/ttyACM0"
+#COM_PORT = "/dev/serial/by-id/usb-Xeryon_XD-C_2423430353435110F0FF-if00"
+COM_PORT = "/dev/ttyACM0"
 SETTINGS_FILENAME = os.path.join(REPO_DIR, "config", "settings_FEI_XD24494_20261217.txt")  # read for PTO2 etc.; not sent
 # Each pose is applied one axis at a time, in the order listed (as in your manual tests).
 POSES = [[("B", -19.9), ("C", 3.1), ("A", 0.1)],
          [("A", 0), ("B", -20), ("C", 3)]]
-STOP_SPACING_S = 0.2     # B and C drop commands sent back to back
+DISABLED_AXES = ""       # axes to leave alone, e.g. "C" if the third channel is disconnected
+MIN_STEP_MM = 0.005       # each axis's two positions must differ by at least this
+STOP_SPACING_S = 0.2     # B and C can drop commands or replies sent back-to-back
 START_TIMEOUT_S = 2.0    # the motor must come on within this
 SETTLE_TIMEOUT_S = 15.0  # the move must finish within this
 FAULT_BITS = {2: "thermal 1", 3: "thermal 2", 16: "error limit",
@@ -52,64 +48,28 @@ FAULT_BITS = {2: "thermal 1", 3: "thermal 2", 16: "error limit",
 cycles = int(sys.argv[1]) if len(sys.argv) > 1 else 30
 echo = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] != "-" else None
 port = sys.argv[3] if len(sys.argv) > 3 else COM_PORT
-MIN_COMMAND_GAP_S = float(sys.argv[4]) if len(sys.argv) > 4 else 0.0
 
+disabled = set(DISABLED_AXES or "")
+if not disabled <= set("ABC"):
+    raise ValueError(f"DISABLED_AXES must only hold A, B or C, got {DISABLED_AXES!r}")
+MOVE_AXES = sorted(set("ABC") - disabled)  # axes that are soaked
+missing = set(MOVE_AXES) - {letter for pose in POSES for letter, _ in pose}
+if missing:
+    raise ValueError(f"POSES has no positions for axis {', '.join(sorted(missing))}; "
+                     "add them, or list the axis in DISABLED_AXES")
+for letter in MOVE_AXES:
+    # A target within tolerance of where the axis already is never turns the
+    # motor on, which this script counts as a failed move.
+    first, second = (dict(pose).get(letter) for pose in POSES)
+    if first is None or second is None or abs(first - second) < MIN_STEP_MM:
+        raise ValueError(f"axis {letter} needs a position in both POSES, at least "
+                         f"{MIN_STEP_MM} mm apart (got {first} and {second})")
+POSES = [[(letter, mm) for letter, mm in pose if letter not in disabled] for pose in POSES]
 
-class SoakPort:
-    """Serial port (or socket:// URL) given to the library in place of
-    serial.Serial: drops stale terminal-server data on connect, reports exact
-    byte counts on sockets too, and spaces out writes if a gap is set."""
-
-    def __init__(self, url, baud, timeout=None):
-        self._s = serial.serial_for_url(url, baudrate=baud, timeout=0)
-        self._received = bytearray()
-        self._last_write = 0.0
-        # A terminal server sends what it stored while nothing was connected;
-        # let it arrive, then drop it.
-        time.sleep(0.3)
-        self._s.reset_input_buffer()
-
-    @property
-    def in_waiting(self):
-        # The real in_waiting is a byte count on serial ports but only 0/1 on
-        # socket://, so read everything available (non-blocking, timeout=0).
-        if self._s.in_waiting:
-            self._received += self._s.read(4096)
-        return len(self._received)
-
-    def read(self, size=1):
-        data = bytes(self._received[:size])
-        del self._received[:size]
-        return data
-
-    def readline(self):  # not used by this library version; kept for older ones
-        newline_index = self._received.find(b"\n")
-        size = newline_index + 1 if newline_index >= 0 else len(self._received)
-        return self.read(size)
-
-    def write(self, data):
-        if MIN_COMMAND_GAP_S > 0:
-            wait = MIN_COMMAND_GAP_S - (time.monotonic() - self._last_write)
-            if wait > 0:
-                time.sleep(wait)
-        n = self._s.write(data)
-        self._last_write = time.monotonic()
-        return n
-
-    def reset_input_buffer(self):
-        self._received.clear()
-        self._s.reset_input_buffer()
-
-    def __getattr__(self, name):
-        return getattr(self._s, name)
-
-
-# The library opens its port through serial.Serial. Give the library its own
-# stand-in for the serial module, so the real serial.Serial stays untouched
-# (serial_for_url uses it for plain device paths).
-Xeryon_HISPEC.serial = types.SimpleNamespace(Serial=SoakPort, tools=serial.tools)
-print(f"Port: {port}   command gap: {MIN_COMMAND_GAP_S:g} s")
+print(f"Port: {port}")
 controller = Xeryon(COM_port=port, baudrate=115200)
+# Add all three axes even if some aren't soaked: the library hands lines from an
+# axis it doesn't know to A, which would corrupt A's status.
 axes = {L: controller.addAxis(Stage.XLS_5_3N, L) for L in "ABC"}
 controller.start(external_settings_default=SETTINGS_FILENAME, do_reset=False, send_settings=False)
 time.sleep(2)
@@ -134,8 +94,8 @@ def faults(ax):
 
 def stop_all():
     """Send STOP to each axis, spaced so B and C don't drop theirs."""
-    for f_axis in axes.values():
-        f_axis.sendCommand("STOP=0")
+    for letter in MOVE_AXES:
+        axes[letter].sendCommand("STOP=0")
         time.sleep(STOP_SPACING_S)
 
 
@@ -177,13 +137,17 @@ if echo is not None:
     time.sleep(0.5)
 echo_now = query(axes["A"], "ECHO")
 print(f"ECHO = {echo_now} (not saved)")
-if not all(ax.isEncoderValid() for ax in axes.values()):
-    print("Not all axes are referenced. Reference them first, then rerun.")
+for letter in sorted(disabled):
+    print(f"{letter}: disabled/ignored, not commanded.")
+print(f"Soaking axes: {', '.join(MOVE_AXES)}"
+      + (f"   (ignored: {', '.join(sorted(disabled))})" if disabled else ""))
+if not all(axes[letter].isEncoderValid() for letter in MOVE_AXES):
+    print("Not all soaked axes are referenced. Reference them first, then rerun.")
     controller.getCommunication().closeCommunication()
     sys.exit(1)
 
 stamp = time.strftime("%Y%m%d_%H%M%S")
-csv_name = f"move_soak_echo{echo_now}_gap{MIN_COMMAND_GAP_S:g}_{stamp}.csv"
+csv_name = f"move_soak_echo{echo_now}_{stamp}.csv"
 rows = []
 print("Warm-up move to the second pose (not counted)...")
 for letter, mm in POSES[1]:
@@ -214,8 +178,8 @@ with open(csv_name, "w", newline="") as fh:
     w.writeheader()
     w.writerows(rows)
 
-print(f"\n-- Summary (ECHO={echo_now}, gap={MIN_COMMAND_GAP_S:g} s), times in s: motor-on / settled --")
-for letter in "ABC":
+print(f"\n-- Summary (ECHO={echo_now}), times in s: motor-on / settled --")
+for letter in MOVE_AXES:
     r = [x for x in rows if x["axis"] == letter]
     ok = [x for x in r if not x["error"]]
     if not ok:
