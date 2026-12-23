@@ -1,6 +1,6 @@
 # Setup Procedure: flashing settings to the Xeryon XD-M-3 controllers
 
-Dec 17, 2026
+Dec 22, 2026
 
 ## Overview
 
